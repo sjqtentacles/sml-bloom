@@ -2,8 +2,8 @@
 
    Bloom filter implementation. The bit array is the vendored fixed-capacity
    `Bitset`; the `k` hash functions are derived from SHA-256 (vendored
-   `Sha256`). For hash function `i` we digest the byte `chr i` prepended to the
-   key, read a 32-bit big-endian window from the front of the digest, and
+   `Sha256`). For hash function `i` we digest the byte `chr i` (two bytes,
+   high byte first, once `i` exceeds 255) prepended to the key, read a 32-bit big-endian window from the front of the digest, and
    reduce it modulo `m` to obtain a bit index. *)
 
 structure Bloom :> BLOOM =
@@ -15,12 +15,23 @@ struct
 
   val ln2 = Math.ln 2.0
 
+  (* Largest supported m, 2^31 - 32. Hash values are 31 bits, so bits at 2^31
+     and above could never be addressed, and Bitset's size arithmetic needs 31
+     spare values below the 32-bit Int limit. *)
+  val maxM = 2147483616
+
+  (* `make` never picks more than about 1075 hash functions: k is close to
+     -log2 p, and the smallest positive real is 2^-1074. *)
+  val maxK = 1100
+
   fun make n p =
     let
       val () = if n <= 0 then raise Size else ()
       val () = if p <= 0.0 orelse p >= 1.0 then raise Domain else ()
       val nr = Real.fromInt n
-      val m  = Real.ceil (~nr * Math.ln p / (ln2 * ln2))
+      val mr = ~nr * Math.ln p / (ln2 * ln2)
+      val () = if mr > Real.fromInt maxM then raise Size else ()
+      val m  = Real.ceil mr
       val m  = if m < 1 then 1 else m
       val k  = Real.round ((Real.fromInt m / nr) * ln2)
       val k  = if k < 1 then 1 else k
@@ -47,7 +58,10 @@ struct
   (* Bit index of hash function `i` for `key`, in 0 .. m-1. *)
   fun indexOf m i key =
     let
-      val digest = Sha256.digest (String.str (Char.chr (i mod 256)) ^ key)
+      val low = String.str (Char.chr (i mod 256))
+      val prefix = if i < 256 then low
+                   else String.str (Char.chr (i div 256)) ^ low
+      val digest = Sha256.digest (prefix ^ key)
       val h = word32 (digest, 0)
     in
       h mod m
@@ -97,7 +111,8 @@ struct
       (* clamp X strictly below m so ln is finite even for a saturated filter *)
       val ratio = Real.min (x / mr, 1.0 - 1.0 / mr)
     in
-      ~(mr / Real.fromInt k) * Math.ln (1.0 - ratio)
+      (* 0.0 - y, not ~y: an empty filter must give 0.0, not negative zero *)
+      0.0 - mr / Real.fromInt k * Math.ln (1.0 - ratio)
     end
 
   (* ---- serialization ----------------------------------------------------
@@ -113,6 +128,7 @@ struct
       String.implode [b 0w24, b 0w16, b 0w8, b 0w0]
     end
 
+  (* NONE when the field does not fit a non-negative 32-bit Int. *)
   fun get32 (s, off) =
     let
       fun byte j = Word32.fromInt (Char.ord (String.sub (s, off + j)))
@@ -120,7 +136,7 @@ struct
               Word32.orb (Word32.<< (byte 1, 0w16),
               Word32.orb (Word32.<< (byte 2, 0w8), byte 3)))
     in
-      Word32.toInt w
+      if w > 0wx7FFFFFFF then NONE else SOME (Word32.toInt w)
     end
 
   fun toBytes ({ m, k, bits } : t) =
@@ -132,7 +148,7 @@ struct
       Base16.encode body
     end
 
-  fun fromBytes hex =
+  fun fromBytesMax { maxBits } hex =
     case Base16.decode hex of
         NONE => NONE
       | SOME raw =>
@@ -141,18 +157,27 @@ struct
                orelse (len - 12) mod 4 <> 0
             then NONE
             else
-              let
-                val m = get32 (raw, 4)
-                val k = get32 (raw, 8)
-                val nIdx = (len - 12) div 4
-                fun rd i = get32 (raw, 12 + 4 * i)
-                val idxs = List.tabulate (nIdx, rd)
-              in
-                if m < 1 orelse k < 1 orelse List.exists (fn i => i < 0 orelse i >= m) idxs
-                then NONE
-                else SOME { m = m, k = k, bits = Bitset.fromList m idxs }
-              end
+              case (get32 (raw, 4), get32 (raw, 8)) of
+                  (SOME m, SOME k) =>
+                    if m < 1 orelse m > maxM orelse m > maxBits
+                       orelse k < 1 orelse k > maxK
+                    then NONE
+                    else
+                      let
+                        val nIdx = (len - 12) div 4
+                        val idxs = List.tabulate (nIdx, fn i => get32 (raw, 12 + 4 * i))
+                        fun inRange (SOME i) = i < m
+                          | inRange NONE = false
+                      in
+                        if List.all inRange idxs
+                        then SOME { m = m, k = k
+                                  , bits = Bitset.fromList m (List.mapPartial (fn x => x) idxs) }
+                        else NONE
+                      end
+                | _ => NONE
           end
+
+  fun fromBytes hex = fromBytesMax { maxBits = maxM } hex
 
   (* ---- counting Bloom filter -------------------------------------------- *)
   type counting =

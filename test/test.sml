@@ -116,6 +116,56 @@ struct
       val () = checkBool "other key survives delete" (true, Bloom.memberC cf2 "y")
       val () = checkInt "countSum after delete equals one insert"
                         (Bloom.hashCountC cf0, Bloom.countSumC cf2)
+
+      (* ---- 11. fromBytes limits ------------------------------------- *)
+      val () = section "fromBytes-limits"
+      fun rejects f s = not (isSome (f s)) handle _ => false
+      val () = check "index 0xFFFFFFFF is NONE"
+                 (rejects Bloom.fromBytes "424c4d310000000800000001ffffffff")
+      val () = check "m = 2^31 is NONE"
+                 (rejects Bloom.fromBytes "424c4d318000000000000001")
+      val () = check "k = 2^31 is NONE"
+                 (rejects Bloom.fromBytes "424c4d310000000880000000")
+      val () = check "m = 2^31 - 1 is NONE"
+                 (rejects Bloom.fromBytes "424c4d317fffffff00000001")
+      val () = check "k = 2^31 - 1 is NONE"
+                 (rejects Bloom.fromBytes "424c4d31000000017fffffff")
+      val () = check "k = 1101 is NONE"
+                 (rejects Bloom.fromBytes "424c4d31000000010000044d")
+      val () = check "k = 1100 is accepted"
+                 (isSome (Bloom.fromBytes "424c4d31000000010000044c"))
+      val () = check "index = m is NONE"
+                 (rejects Bloom.fromBytes "424c4d31000000080000000100000008")
+      val () = check "fromBytesMax accepts m = maxBits"
+                 (isSome (Bloom.fromBytesMax { maxBits = 8 }
+                            "424c4d31000000080000000100000007"))
+      val () = check "fromBytesMax rejects m > maxBits"
+                 (rejects (Bloom.fromBytesMax { maxBits = 7 })
+                            "424c4d31000000080000000100000007")
+
+      (* ---- 12. oversized filters ------------------------------------ *)
+      val () = section "oversized"
+      fun raisesSize f = (ignore (f ()); false) handle Size => true | _ => false
+      val () = check "make 250000000 0.01 raises Size"
+                 (raisesSize (fn () => Bloom.make 250000000 0.01))
+      val () = check "make 224044922 0.01 raises Size"
+                 (raisesSize (fn () => Bloom.make 224044922 0.01))
+
+      (* ---- 13. more than 256 hash functions ------------------------- *)
+      val () = section "k-above-256"
+      (* m = 384, k = 266. The bits below are the distinct values of
+         SHA-256(prefix ^ "a") mod 384, computed independently; repeating
+         functions 0-9 as 256-265 would give 189. *)
+      val wide = Bloom.insert (Bloom.make 1 1E~80) "a"
+      val () = checkInt "hashCount k = 266" (266, Bloom.hashCount wide)
+      val () = checkInt "functions 256.. set new bits" (194, Bloom.bitCount wide)
+      val () = check "key is still a member" (Bloom.member wide "a")
+
+      (* ---- 14. empty estimate --------------------------------------- *)
+      val () = section "approxCount-empty"
+      val zero = Bloom.approxCount small
+      val () = check "approxCount of empty is positive zero"
+                 (Real.== (zero, 0.0) andalso not (Real.signBit zero))
     in
       Harness.run ()
     end
