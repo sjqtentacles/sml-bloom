@@ -95,6 +95,8 @@ sig
   (* Self-describing hex serialization; fromBytes is NONE on malformed input. *)
   val toBytes   : t -> string
   val fromBytes : string -> t option
+  (* As fromBytes, but NONE when m > maxBits: use it on untrusted input. *)
+  val fromBytesMax : { maxBits : int } -> string -> t option
 
   (* Counting Bloom filter: integer counters per slot, supports delete. *)
   type counting
@@ -115,7 +117,10 @@ Given `n` expected elements and a target false-positive rate `p`:
 - bit-array size `m = ceil(-n · ln p / (ln 2)²)`
 - hash count `k = max(1, round((m / n) · ln 2))`
 
-Each of the `k` hashes digests `chr(i) ^ key` with SHA-256 and takes a 31-bit
+`make` raises `Size` if `m` would exceed `2^31 - 32`.
+
+Each of the `k` hashes digests `chr(i) ^ key` (a two-byte prefix for `i >= 256`)
+with SHA-256 and takes a 31-bit
 window from the front of the digest, reduced modulo `m`. The estimated
 false-positive rate is `(setBits / m) ^ k`.
 

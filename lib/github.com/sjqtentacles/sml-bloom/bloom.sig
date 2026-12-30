@@ -19,7 +19,8 @@ sig
   type t
 
   (* `make n p` builds an empty filter sized for `n` expected elements at a
-     target false-positive rate `p` (0 < p < 1). *)
+     target false-positive rate `p` (0 < p < 1). Raises `Domain` if `p` is out
+     of range, and `Size` if `n <= 0` or the optimal `m` exceeds 2^31 - 32. *)
   val make : int -> real -> t
 
   (* Persistently insert a key, returning the updated filter. *)
@@ -54,9 +55,15 @@ sig
   val approxCount : t -> real
 
   (* Serialize to / from a self-describing byte string. `fromBytes` returns
-     NONE on a malformed or truncated encoding. Round-trips m, k and bits. *)
-  val toBytes   : t -> string
-  val fromBytes : string -> t option
+     NONE on a malformed or truncated encoding, including an `m` or `k` larger
+     than `make` can produce. Round-trips m, k and bits.
+
+     A short string can still name an `m` that needs 256 MB or more; use
+     `fromBytesMax { maxBits = b }` on untrusted input to get NONE whenever
+     `m > b`, before anything is allocated. *)
+  val toBytes      : t -> string
+  val fromBytes    : string -> t option
+  val fromBytesMax : { maxBits : int } -> string -> t option
 
   (* --- Counting Bloom filter ---------------------------------------------
      A counting variant backs each position with a small integer counter
